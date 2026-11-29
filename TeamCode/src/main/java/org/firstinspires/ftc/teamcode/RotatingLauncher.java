@@ -78,7 +78,6 @@ public class RotatingLauncher {
     private long sweepStartTime;
     private boolean trackingEnabled;
     private boolean purgeRunning;
-    private boolean automaticFeedLatched;
     private TrackingState trackingState = TrackingState.IDLE;
     private int trackedTagId = -1;
     private double trackedTx = Double.NaN;
@@ -176,14 +175,10 @@ public class RotatingLauncher {
     private void loader(Gamepad gamepad, Gamepad gamepad2) {
         boolean manualFeed = /* gamepad.b || */ gamepad2 != null && gamepad2.b;
         boolean automaticFeed = /* gamepad.a || */ gamepad2 != null && gamepad2.a;
-        // Once A starts feeding, keep it running through speed or tag losses while A and RT are held.
-        if (!automaticFeed || !isShootTriggerPressed(gamepad, gamepad2) || !trackingEnabled) {
-            automaticFeedLatched = false;
-        } else if (canStartAutomaticFeed()) {
-            automaticFeedLatched = true;
-        }
-        boolean feed = manualFeed || automaticFeedLatched;
-        setLoaderRunning(feed);
+        boolean feed = manualFeed || automaticFeed && isShootTriggerPressed(gamepad, gamepad2);
+        Intake.LoaderReadinessMode readinessMode = manualFeed
+                ? Intake.LoaderReadinessMode.GREEN_OR_TIMEOUT : Intake.LoaderReadinessMode.GREEN_REQUIRED;
+        setLoaderRunning(feed, canStartAutomaticFeed(), readinessMode);
     }
 
     private boolean isShootTriggerPressed(Gamepad gamepad, Gamepad gamepad2) {
@@ -618,9 +613,13 @@ public class RotatingLauncher {
     }
 
     public void setLoaderRunning(boolean running) {
+        setLoaderRunning(running, launcherVelocity <= LAUNCHER_IDLE_TICKS || upToSpeed(),
+                Intake.LoaderReadinessMode.AUTONOMOUS);
+    }
+
+    private void setLoaderRunning(boolean running, boolean ready, Intake.LoaderReadinessMode readinessMode) {
         boolean requested = running && loader != null && !CtrlAltDelOpMode.killMotors;
-        boolean pulseActive = feedIntake == null || feedIntake.updateLoaderFeed(requested,
-                launcherVelocity <= LAUNCHER_IDLE_TICKS || upToSpeed());
+        boolean pulseActive = feedIntake == null || feedIntake.updateLoaderFeed(requested, ready, readinessMode);
         if (loader == null) return;
         loader.setDirection(CRServo.Direction.FORWARD);
         loader.setPower(requested && pulseActive ? LOADER_CONTINUOUS_POWER : 0);
@@ -630,7 +629,6 @@ public class RotatingLauncher {
         if (purgeRunning == running) return;
         purgeRunning = running;
         if (running) {
-            automaticFeedLatched = false;
             setLoaderRunning(false);
             applyPurge();
         } else {
