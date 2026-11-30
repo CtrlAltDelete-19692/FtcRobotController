@@ -8,21 +8,17 @@ import com.qualcomm.robotcore.hardware.DcMotor;
 public class BiobuzzAutonomous extends CtrlAltDelOpMode {
     private static final long SHOOT_READY_TIMEOUT_MS = 4000;
     private static final long FEED_MS_PER_BALL = 1000;
-    private static final long FORWARD_MS_PER_FOOT = 440; // Starting estimate from Decode; tune on Biobuzz.
+    private static final long FORWARD_MS_PER_FOOT = FlowerCollectionRoutine.FORWARD_MS_PER_FOOT;
     private static final long STRAFE_MS_PER_FOOT = 500;  // Starting estimate from Decode; tune on Biobuzz.
-    private static final long FLOWER_PULLER_MOVE_MS = 800;
+    private static final long FLOWER_PULLER_MOVE_MS = FlowerPuller.MOVE_TIME_MS;
     private static final long FLOWER_COLLECTION_PAUSE_MS = 3000;
     private static final long BALL_PURGE_MS = 1500;
-    private static final double COLLECTION_FORWARD_FEET = 1.4;
-    private static final double COLLECTION_FORWARD_SPEED_SCALE = 0.5; // Fraction of normal autonomous power.
-    private static final double COLLECTION_FORWARD_TIME_TRIM = 1.0; // Increase if short; decrease if overshooting.
-    private static final double COLLECTION_SHAKE_INCHES = 4.0; // Travel in each direction; returns to collection position.
-    private static final int COLLECTION_SHAKE_CYCLES = 3; // Set to 0 to disable.
 
     private Drive drive;
     private AutonomousDriveCommands autoDrive;
     private Intake intake;
     private FlowerPuller flowerPuller;
+    private FlowerCollectionRoutine flowerRoutine;
     private RotatingLauncher launcher;
     private BallPurge ballPurge;
     private Limelight3A limelight;
@@ -48,6 +44,8 @@ public class BiobuzzAutonomous extends CtrlAltDelOpMode {
         flowerPuller = new FlowerPuller(hardwareMap);
         launcher = new RotatingLauncher(hardwareMap, "Pollen");
         launcher.setFeedIntake(intake);
+        flowerRoutine = new FlowerCollectionRoutine(drive, intake, flowerPuller, launcher,
+                this::updateNonShootingAim);
         ballPurge = new BallPurge(intake, launcher);
         limelight = hardwareMap.tryGet(Limelight3A.class, "Limelight");
         if (limelight != null) {
@@ -115,6 +113,7 @@ public class BiobuzzAutonomous extends CtrlAltDelOpMode {
             telemetry.addLine("Autonomous route complete");
             telemetry.update();
         } finally {
+            flowerRoutine.stop();
             ballPurge.setRunning(false);
             collectionActive = false;
             launcher.setLoaderRunning(false);
@@ -156,7 +155,7 @@ public class BiobuzzAutonomous extends CtrlAltDelOpMode {
         if (!waitForElapsed(FLOWER_PULLER_MOVE_MS, "Lowering FlowerPuller")) return false;
         collectionActive = true;
         intake.setCollectionRunning(true);
-        if (!collectionForward()) return false;
+        if (!runFlowerCollectionRoutine()) return false;
         if (!waitForElapsed(FLOWER_COLLECTION_PAUSE_MS, "Collecting pollen")) return false;
         if (!backward(0.5)) return false;
         flowerPuller.setUp();
@@ -202,22 +201,17 @@ public class BiobuzzAutonomous extends CtrlAltDelOpMode {
         return opModeIsActive();
     }
 
-    private boolean collectionForward() {
-        // Half power starts with twice the duration; trim compensates for real motor/traction behavior.
-        double durationMs = COLLECTION_FORWARD_FEET * FORWARD_MS_PER_FOOT
-                / COLLECTION_FORWARD_SPEED_SCALE * COLLECTION_FORWARD_TIME_TRIM;
-        if (!collectionDrive(1, durationMs)) return false;
-        if (!backward(0.3)) return false;
-        double shakeDurationMs = COLLECTION_SHAKE_INCHES / 12.0 * FORWARD_MS_PER_FOOT
-                / COLLECTION_FORWARD_SPEED_SCALE * COLLECTION_FORWARD_TIME_TRIM;
-        for (int cycle = 0; cycle < COLLECTION_SHAKE_CYCLES; cycle++) {
-            if (!collectionDrive(1, shakeDurationMs) || !collectionDrive(-1, shakeDurationMs)) return false;
+    private boolean runFlowerCollectionRoutine() {
+        if (!flowerRoutine.start()) return false;
+        try {
+            while (opModeIsActive() && flowerRoutine.isRunning()) {
+                flowerRoutine.update();
+                idle();
+            }
+            return opModeIsActive() && flowerRoutine.isComplete();
+        } finally {
+            flowerRoutine.stop();
         }
-        return backward(0.2);
-    }
-
-    private boolean collectionDrive(double direction, double durationMs) {
-        return collectionMove(0, direction, durationMs, COLLECTION_FORWARD_SPEED_SCALE);
     }
 
     private boolean collectionMove(double strafe, double forward, double durationMs, double speedScale) {

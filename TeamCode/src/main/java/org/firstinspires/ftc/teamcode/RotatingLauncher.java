@@ -26,9 +26,9 @@ public class RotatingLauncher {
     private static final double LOADER_CONTINUOUS_POWER = 0.8;
     private static final double LAUNCHER_P = 200;
     private static final double LAUNCHER_F = 21;
-    private static final double LAUNCHER_IDLE_TICKS = 460;  // maintains spin
-    public static final double LAUNCHER_BASE_TICKS = 660;  // Base speed; distance adjustment starts beyond 1.5 ft.
-    public static final double LAUNCHER_MINIMUM_TICKS = 460;  // full shooting speed from 2ft
+    private static final double LAUNCHER_IDLE_TICKS = 400;  // maintains spin
+    public static final double LAUNCHER_BASE_TICKS = 700;  // Base speed; distance adjustment starts beyond 1.5 ft.
+    public static final double LAUNCHER_MINIMUM_TICKS = 540;  // full shooting speed from 2ft
     public static final double TICKS_PER_FOOT = 60;  // ticks to add for each extra foot of distance, based on testing
     public static final double NO_TAG_DISTANCE_FEET = 5.8;
     public static final int LAUNCHER_TICKS_INCREMENTS = 25;  // When manually adjusting launcher, increment / decrement by this amount
@@ -78,6 +78,7 @@ public class RotatingLauncher {
     private long sweepStartTime;
     private boolean trackingEnabled;
     private boolean purgeRunning;
+    private boolean flowerCollectionActive;
     private TrackingState trackingState = TrackingState.IDLE;
     private int trackedTagId = -1;
     private double trackedTx = Double.NaN;
@@ -393,6 +394,7 @@ public class RotatingLauncher {
     }
 
     private double getLedPosition() {
+        if (flowerCollectionActive) return TurretLedSettings.PURPLE_POSITION;
         if (canStartAutomaticFeed()) return TurretLedSettings.GREEN_POSITION;
         boolean ramping = !CtrlAltDelOpMode.killMotors && launcherVelocity > LAUNCHER_IDLE_TICKS
                 && !upToSpeed();
@@ -404,6 +406,11 @@ public class RotatingLauncher {
 
     private void updateLed() {
         if (led != null) led.setPosition(getLedPosition());
+    }
+
+    public void setFlowerCollectionActive(boolean active) {
+        flowerCollectionActive = active;
+        updateLed();
     }
 
     public void startHoming() {
@@ -729,7 +736,8 @@ public class RotatingLauncher {
             telemetry.addData("Tracked tag ID", trackedTagId);
             telemetry.addData("Last tracking tx", "%.1f deg", trackedTx);
         }
-        telemetry.addData("LED", led == null ? "Not configured" : canStartAutomaticFeed() ? "Green" :
+        telemetry.addData("LED", led == null ? "Not configured" : flowerCollectionActive ? "Purple - flower collection" :
+                canStartAutomaticFeed() ? "Green" :
                 (speedTarget != null ? "Flashing " : "")
                         + (!CtrlAltDelOpMode.killMotors && launcherVelocity > LAUNCHER_IDLE_TICKS
                         && !upToSpeed() ? "blue" : "red"));

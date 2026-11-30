@@ -11,15 +11,18 @@ import java.util.List;
 @TeleOp(name = "BiobuzzTeleOp")
 
 public class BiobuzzTeleOp extends CtrlAltDelOpMode {
+    private static final double FLOWER_DRIVER_OVERRIDE_DEADZONE = 0.15;
     public Drive drive;
     private RotatingLauncher pollenLauncher;
     private Intake intake;
     private BallPurge ballPurge;
     private FlowerPuller flowerPuller;
+    private FlowerCollectionRoutine flowerRoutine;
     private Limelight3A limelight;
     private BiobuzzTeamSelection team;
     private boolean lastYawResetButton;
     private boolean lastDebugButton;
+    private boolean lastFlowerRoutineButton;
     private boolean debugTelemetry;
 
     @Override
@@ -33,6 +36,7 @@ public class BiobuzzTeleOp extends CtrlAltDelOpMode {
         flowerPuller = new FlowerPuller(hardwareMap);
         pollenLauncher = new RotatingLauncher(hardwareMap, "Pollen");
         pollenLauncher.setFeedIntake(intake);
+        flowerRoutine = new FlowerCollectionRoutine(drive, intake, flowerPuller, pollenLauncher, null);
         ballPurge = new BallPurge(intake, pollenLauncher);
         limelight = hardwareMap.tryGet(Limelight3A.class, "Limelight");
         if (limelight != null) {
@@ -52,6 +56,7 @@ public class BiobuzzTeleOp extends CtrlAltDelOpMode {
 
             dashboard.addStatus(team.isBlue(), drive.getDriveMode());
             telemetry.addLine("Flywheel speed: gamepad 2 LB / RB");
+            telemetry.addLine("Flower routine: gamepad 1 RB after puller is down");
             if (debugTelemetry) {
                 telemetry.addData("Intake (Y)", intake.isEnabled() ? "ON" : "OFF");
                 telemetry.addLine("Loader (gamepad 2 A/B); purge: hold gamepad 2 LT");
@@ -66,6 +71,7 @@ public class BiobuzzTeleOp extends CtrlAltDelOpMode {
         telemetry.clearAll();
         lastYawResetButton = gamepad1.left_bumper;
         lastDebugButton = gamepad2.back || gamepad2.share;
+        lastFlowerRoutineButton = gamepad1.right_bumper;
 
         drive.imu.resetYaw();
         pollenLauncher.startHoming();
@@ -78,11 +84,21 @@ public class BiobuzzTeleOp extends CtrlAltDelOpMode {
             // Run update() for all subsystems
             LLResult result = limelight == null ? null : limelight.getLatestResult();
             ballPurge.setRunning(gamepad2.left_trigger > TRIGGER_DEADZONE);
-            drive.update(gamepad1, gamepad2);
+            if (!flowerRoutine.isRunning()) drive.update(gamepad1, gamepad2);
             intake.setManualReverse(gamepad1.x || gamepad2.x);
             intake.update(gamepad1, gamepad2);
             flowerPuller.update(gamepad1);
             pollenLauncher.update(gamepad1, gamepad2, result, team.isBlue());
+            boolean flowerButton = gamepad1.right_bumper;
+            if (flowerButton && !lastFlowerRoutineButton) {
+                if (flowerRoutine.isRunning()) flowerRoutine.stop();
+                else if (!ballPurge.isRunning() && !intake.isLoaderFeedRequested()
+                        && !intake.isManualReversing()) flowerRoutine.start();
+            }
+            lastFlowerRoutineButton = flowerButton;
+            if (flowerRoutine.isRunning() && (isDriverMovingSticks() || ballPurge.isRunning()
+                    || intake.isLoaderFeedRequested() || intake.isManualReversing())) flowerRoutine.stop();
+            flowerRoutine.update();
             intake.updateHopperStall();
 
             // Telemetry
@@ -101,11 +117,13 @@ public class BiobuzzTeleOp extends CtrlAltDelOpMode {
             }
             dashboard.update();
         }
+        flowerRoutine.stop();
         ballPurge.setRunning(false);
         pollenLauncher.stopTurret();
     }
 
     private void addCompetitionTelemetry() {
+        if (flowerRoutine.isRunning()) telemetry.addLine("🟣 Flower collection running (RB or sticks to cancel)");
         if (ballPurge.isRunning()) telemetry.addLine("↩ Clearing balls (gamepad 2 LT)");
         String intakeStatus = ballPurge.isRunning() ? "↩ Intake" :
                 killMotors ? "❌ Intake (Y)" :
@@ -126,6 +144,12 @@ public class BiobuzzTeleOp extends CtrlAltDelOpMode {
         telemetry.addLine(intakeStatus + "      " + flywheelStatus + "      " + loaderStatus);
         if (!hopperStatus.isEmpty()) telemetry.addLine(hopperStatus);
         pollenLauncher.addCompetitionTelemetry(telemetry);
+    }
+
+    private boolean isDriverMovingSticks() {
+        return Math.abs(gamepad1.left_stick_x) > FLOWER_DRIVER_OVERRIDE_DEADZONE
+                || Math.abs(gamepad1.left_stick_y) > FLOWER_DRIVER_OVERRIDE_DEADZONE
+                || Math.abs(gamepad1.right_stick_x) > FLOWER_DRIVER_OVERRIDE_DEADZONE;
     }
 
     private void updateDebugTelemetry() {
