@@ -2,8 +2,8 @@ package org.firstinspires.ftc.teamcode;
 
 /** Runs the same flower approach and shake in TeleOp and autonomous without blocking the drive loop. */
 public class FlowerCollectionRoutine {
-    public static final long FORWARD_MS_PER_FOOT = 440; // Timed drive estimate; tune on the robot.
-    private static final double FORWARD_FEET = 0.7;
+    public static final long FORWARD_MS_PER_FOOT = 270; // Timed drive estimate; tune on the robot.
+    private static final double FORWARD_FEET = 0.9;
     private static final double BACK_OFF_FEET = 0.3;
     private static final double FINAL_BACK_FEET = 0.2;
     private static final double SHAKE_INCHES = 4.0;

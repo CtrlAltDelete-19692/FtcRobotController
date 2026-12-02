@@ -9,7 +9,7 @@ public class BiobuzzAutonomous extends CtrlAltDelOpMode {
     private static final long SHOOT_READY_TIMEOUT_MS = 4000;
     private static final long FEED_MS_PER_BALL = 1000;
     private static final long FORWARD_MS_PER_FOOT = FlowerCollectionRoutine.FORWARD_MS_PER_FOOT;
-    private static final long STRAFE_MS_PER_FOOT = 500;  // Starting estimate from Decode; tune on Biobuzz.
+    private static final long STRAFE_MS_PER_FOOT = 310;
     private static final long FLOWER_PULLER_MOVE_MS = FlowerPuller.MOVE_TIME_MS;
     private static final long FLOWER_COLLECTION_PAUSE_MS = 3000;
     private static final long BALL_PURGE_MS = 1500;
@@ -147,7 +147,7 @@ public class BiobuzzAutonomous extends CtrlAltDelOpMode {
 
     private boolean approachFlower() {
         return shootFirst ? strafeRight(2.85) && forward(0.35)
-                : strafeRight(1.5) && turn(-90) && strafeRight(1.3);
+                : backward(1.2) && strafeRight(1.3);
     }
 
     private boolean collectFromFlower() {
@@ -166,7 +166,12 @@ public class BiobuzzAutonomous extends CtrlAltDelOpMode {
         if (shootFirst) {
             return strafeRight(3.8) && turn(180) && backward(0.8);
         }
-        return turn(90) && backward(2.4);
+        // Retrace the Shoot Second approach to shoot the collected pollen from the start.
+        if (!strafeLeft(1.3) || !forward(1.2)) return false;
+        collectionActive = false;
+        intake.setCollectionRunning(false);
+        if (ballCount > 0 && !shootBalls(ballCount)) return false;
+        return strafeLeft(1.5) && backward(1.3) && turn(90);
     }
 
     private boolean shootBalls(int count) {
@@ -238,6 +243,12 @@ public class BiobuzzAutonomous extends CtrlAltDelOpMode {
 
     private boolean strafeRight(double feet) {
         autoDrive.strafeRight(feet * STRAFE_MS_PER_FOOT, 1);
+        return opModeIsActive();
+    }
+
+    private boolean strafeLeft(double feet) {
+        if (collectionActive) return collectionMove(-1, 0, feet * STRAFE_MS_PER_FOOT, 1.0);
+        autoDrive.strafeLeft(feet * STRAFE_MS_PER_FOOT, 1);
         return opModeIsActive();
     }
 
