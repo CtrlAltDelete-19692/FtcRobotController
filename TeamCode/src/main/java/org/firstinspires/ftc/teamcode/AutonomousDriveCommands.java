@@ -64,10 +64,15 @@ public class AutonomousDriveCommands {
 
     public boolean turnDegrees(double degrees) {
         double startHeading = -drive.imu.getRobotYawPitchRollAngles().getYaw(AngleUnit.DEGREES);
-        double targetHeading = startHeading + degrees;
+        return turnToHeading(startHeading + degrees);
+    }
+
+    /** Absolute heading relative to the last IMU yaw reset; positive headings turn right. */
+    public boolean turnToHeading(double targetHeading) {
+        double startHeading = -drive.imu.getRobotYawPitchRollAngles().getYaw(AngleUnit.DEGREES);
         long startTime = System.currentTimeMillis();
         long lastReportTime = 0;
-        long timeoutMs = Math.abs(degrees) > 135 ? 5000 : 3500;
+        long timeoutMs = Math.abs(headingError(targetHeading, startHeading)) > 135 ? 5000 : 3500;
 
         while (opMode.opModeIsActive() && System.currentTimeMillis() - startTime < timeoutMs) {
             if (periodicUpdate != null) periodicUpdate.run();

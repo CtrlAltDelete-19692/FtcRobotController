@@ -29,7 +29,7 @@ public class RotatingLauncher {
     private static final double LAUNCHER_IDLE_TICKS = 400;  // maintains spin
     public static final double LAUNCHER_BASE_TICKS = 700;  // Base speed; distance adjustment starts beyond 1.5 ft.
     public static final double LAUNCHER_MINIMUM_TICKS = 540;  // full shooting speed from 2ft
-    public static final double TICKS_PER_FOOT = 60;  // ticks to add for each extra foot of distance, based on testing
+    public static final double TICKS_PER_FOOT = 50;  // ticks to add for each extra foot of distance, based on testing
     public static final double NO_TAG_DISTANCE_FEET = 5.8;
     public static final int LAUNCHER_TICKS_INCREMENTS = 25;  // When manually adjusting launcher, increment / decrement by this amount
     public static final double LAUNCHER_THRESHOLD = 0.96;  // What percentage of launcher set velocity is required to shoot
@@ -38,6 +38,8 @@ public class RotatingLauncher {
     public static final double CAMERA_UPWARD_PITCH_DEGREES = Math.toDegrees(Math.atan2(17.0, 23.0)); // 36.47 degrees; lens normal to 23 mm down / 17 mm deep chamfer.
     public static final double MIN_TARGET_HEIGHT_INCHES = 44; // Reject at or below this floor height.
     private static final double HEIGHT_COMPARISON_EPSILON_INCHES = 1e-6; // Absorb rounding at the cutoff.
+    public static final double INNER_TAG_CENTER_OFFSET_INCHES = 2.75; // FIRST Figure 9-15: inner tag center to cluster center.
+    private static final double MAX_TAG_CENTER_AIM_OFFSET_DEGREES = 8.0;
 
     public double launcherVelocity = 0;
     public int lvManualAdjustment = 0;
@@ -330,7 +332,7 @@ public class RotatingLauncher {
         sweepAttempted = true;
         sweepStartTime = 0;
 
-        trackedTx = target.getTargetXDegrees();
+        trackedTx = target.getTargetXDegrees() + getTagCenterAimOffsetDegrees(target);
         if (System.currentTimeMillis() < acquisitionSettleUntil) {
             trackingState = TrackingState.SETTLING;
             turretServo.setPower(0);
@@ -350,6 +352,22 @@ public class RotatingLauncher {
             }
             turretServo.setPower(TRACK_DIRECTION * power);
         }
+    }
+
+    // Positive tx commands aim to the right: shift left tags rightward and right tags leftward.
+    // Use camera-forward distance so this correction shares the horizontal tx projection.
+    public double getTagCenterAimOffsetDegrees(LLResultTypes.FiducialResult tag) {
+        int id = tag.getFiducialId();
+        int direction;
+        if (id == 31 || id == 35 || id == 39 || id == 43) direction = 1;
+        else if (id == 32 || id == 36 || id == 40 || id == 44) direction = -1;
+        else return 0;
+        if (tag.getTargetPoseCameraSpace() == null
+                || tag.getTargetPoseCameraSpace().getPosition() == null) return 0;
+        double forwardInches = tag.getTargetPoseCameraSpace().getPosition().toUnit(DistanceUnit.INCH).z;
+        if (!Double.isFinite(forwardInches) || forwardInches <= 0) return 0;
+        double correction = Math.toDegrees(Math.atan2(INNER_TAG_CENTER_OFFSET_INCHES, forwardInches));
+        return direction * Math.min(correction, MAX_TAG_CENTER_AIM_OFFSET_DEGREES);
     }
 
     private void updateSearchSweep() {
@@ -513,6 +531,18 @@ public class RotatingLauncher {
         }
     }
 
+    /** Temporary autonomous positioning; negative power is the existing manual-right direction. */
+    public void setAutonomousTurretPower(double power) {
+        stopTurret();
+        if (turretServo != null && !CtrlAltDelOpMode.killMotors) {
+            turretServo.setPower(Range.clip(power, -1.0, 1.0));
+        }
+    }
+
+    public boolean hasEligibleAimingTag(LLResult result, boolean isBlue) {
+        return selectTarget(result, isBlue, -1) != null;
+    }
+
     public void stopTurret() {
         trackingEnabled = false;
         trackingState = TrackingState.IDLE;
@@ -570,6 +600,14 @@ public class RotatingLauncher {
     public void setAutonomousFlywheelVelocity(double ticksPerSecond) {
         launcherVelocity = CtrlAltDelOpMode.killMotors ? 0 : Math.max(0, ticksPerSecond);
         launcher.setVelocity(launcherVelocity);
+    }
+
+    // Pre-spin while returning, preserving passive turret tracking settings and leaving feeding off.
+    public void updateAutonomousFlywheelRamp(LLResult result, boolean isBlue) {
+        updateVisibleTagTracking(result, isBlue);
+        lvGoalDistanceAdjustment = getGoalDistanceAdjustment();
+        setAutonomousFlywheelVelocity(LAUNCHER_BASE_TICKS + Math.max(0, lvGoalDistanceAdjustment));
+        updateLed();
     }
 
     public void startAutonomousAiming() {
@@ -692,7 +730,7 @@ public class RotatingLauncher {
         if (isHoming()) {
             telemetry.addLine("⌛ Turret: Homing");
         } else if (trackingEnabled && isTrackedTagVisible()) {
-            telemetry.addData("🎯 Turret", "Tag %d  tx %+.1f°", trackedTagId, trackedTx);
+            telemetry.addData("🎯 Turret", "Tag %d  aim error %+.1f°", trackedTagId, trackedTx);
         } else if (trackingEnabled) {
             telemetry.addLine("🔍 Turret: " + (trackingState == TrackingState.LOST ? "Tag lost" : "Waiting for tag"));
         } else if (homeState == HomeState.FAILED) {
@@ -710,6 +748,8 @@ public class RotatingLauncher {
                 lvGoalDistanceAdjustment + " ticks/s");
         if (speedTarget != null) {
             telemetry.addData("Speed target tag", speedTarget.getFiducialId());
+            telemetry.addData("Tag raw tx / center correction", "%+.1f° / %+.1f°",
+                    speedTarget.getTargetXDegrees(), getTagCenterAimOffsetDegrees(speedTarget));
             telemetry.addData("Speed target height", "%.1f in (must be > %.0f)",
                     getTagHeightInches(speedTarget), MIN_TARGET_HEIGHT_INCHES);
         }

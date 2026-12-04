@@ -30,7 +30,7 @@ public class Drive {
     DriveMode driveMode = DriveMode.FIELD_CENTRIC; // Default drive mode
     
     private static final double BASE_SPEED_LIMIT = 1;
-    private static final double AUTO_SPEED = 1;
+    public static final double AUTO_SPEED = 1;
     private static final double SLOW_MODE_FACTOR = 0.35;
     private static final double STRAFE_CORRECTION = 1.6;
     private static final double BIOBUZZ_ROTATION_SCALE = 0.85; // Reduce manual chassis rotation by 15%.

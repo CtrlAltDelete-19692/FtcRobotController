@@ -27,10 +27,9 @@ public class Intake {
     public static final long LOADER_FORWARD_OVERLAP_MS = 50;
     public static final long HOPPER_LOADER_REVERSE_MS = 75;
     public static final long LOADER_PULSE_ON_MS = 200;
-    public static final long LOADER_RECOVERY_MS = 600; // Loader rests while the hopper feeds the next ball.
-    public static final long TELEOP_LOADER_RECOVERY_MS = 250; // Minimum mechanical spacing; readiness controls any extra wait.
+    public static final long LOADER_RECOVERY_MS = 400; // Shared Auto/TeleOp recovery; hopper feeds the next ball.
     public static final long LOADER_READINESS_WAIT_MAX_MS = 800;
-    public static final long INTAKE_FEED_PAUSE_MS = 200;
+    public static final long INTAKE_FEED_PAUSE_MS = 400;
     public static final boolean HOPPER_LOADER_FEED_CYCLE_ENABLED = true;
     private static final double HOPPER_LOADER_REVERSE_POWER = 0.3;
     private static final long LOADER_START_MS = HOPPER_LOADER_FORWARD_MS - LOADER_FORWARD_OVERLAP_MS;
@@ -38,7 +37,6 @@ public class Intake {
     private static final long HOPPER_REVERSE_END_MS = HOPPER_REVERSE_START_MS + HOPPER_LOADER_REVERSE_MS;
     private static final long LOADER_STOP_MS = LOADER_START_MS + LOADER_PULSE_ON_MS;
     public static final long HOPPER_LOADER_CYCLE_MS = LOADER_STOP_MS + LOADER_RECOVERY_MS;
-    private static final long TELEOP_HOPPER_LOADER_CYCLE_MS = LOADER_STOP_MS + TELEOP_LOADER_RECOVERY_MS;
     private boolean jamRecoveryEnabled;
     private boolean hopperStallDetectionEnabled = true;
     private boolean reversing;
@@ -54,7 +52,6 @@ public class Intake {
     private boolean hopperLoaderOverride;
     private boolean lastLoaderRunning;
     private long loaderFeedStartTime;
-    private long loaderCycleMs = HOPPER_LOADER_CYCLE_MS;
     private long loaderFeedPausedMs;
     private long lastStartedLoaderPulseCycle = -1;
     private long loaderPulseStartTime;
@@ -222,7 +219,7 @@ public class Intake {
         hopperRequested = running && !CtrlAltDelOpMode.killMotors;
         boolean reverseHopper = false;
         if (HOPPER_LOADER_FEED_CYCLE_ENABLED && hopperRequested && loaderFeedStartTime != 0) {
-            long phase = getLoaderFeedElapsedMs() % loaderCycleMs;
+            long phase = getLoaderFeedElapsedMs() % HOPPER_LOADER_CYCLE_MS;
             hopperRequested = phase < HOPPER_LOADER_FORWARD_MS || isAfterReverseForward(phase);
             reverseHopper = phase >= HOPPER_REVERSE_START_MS && phase < HOPPER_REVERSE_END_MS;
         }
@@ -259,8 +256,6 @@ public class Intake {
         if (running) {
             if (!lastLoaderRunning) {
                 intakeEnabled = true;
-                loaderCycleMs = readinessMode == LoaderReadinessMode.AUTONOMOUS
-                        ? HOPPER_LOADER_CYCLE_MS : TELEOP_HOPPER_LOADER_CYCLE_MS;
                 loaderFeedStartTime = HOPPER_LOADER_FEED_CYCLE_ENABLED
                         ? System.currentTimeMillis() : 0;
                 resetLoaderSpeedWait();
@@ -307,8 +302,8 @@ public class Intake {
         if (loaderFeedStartTime == 0) return;
         long now = System.currentTimeMillis();
         long elapsed = getLoaderFeedElapsedMs();
-        long cycle = elapsed / loaderCycleMs;
-        long phase = elapsed % loaderCycleMs;
+        long cycle = elapsed / HOPPER_LOADER_CYCLE_MS;
+        long phase = elapsed % HOPPER_LOADER_CYCLE_MS;
         if (cycle == lastStartedLoaderPulseCycle) {
             setFeedPhase(now - loaderPulseStartTime < LOADER_PULSE_ON_MS
                     ? FeedPhase.LOADER_PULSE : FeedPhase.RECOVERY, now);
@@ -364,7 +359,7 @@ public class Intake {
     public boolean isIntakeFeedPauseActive() {
         if (feedPhase == FeedPhase.WAITING_FOR_READY) return true;
         if (!HOPPER_LOADER_FEED_CYCLE_ENABLED || !lastLoaderRunning || loaderFeedStartTime == 0) return false;
-        long phase = getLoaderFeedElapsedMs() % loaderCycleMs;
+        long phase = getLoaderFeedElapsedMs() % HOPPER_LOADER_CYCLE_MS;
         return phase >= LOADER_STOP_MS && phase < LOADER_STOP_MS + INTAKE_FEED_PAUSE_MS;
     }
 
@@ -466,7 +461,7 @@ public class Intake {
             if (!HOPPER_LOADER_FEED_CYCLE_ENABLED) {
                 hopperPhase = "Continuous";
             } else {
-                long phase = getLoaderFeedElapsedMs() % loaderCycleMs;
+                long phase = getLoaderFeedElapsedMs() % HOPPER_LOADER_CYCLE_MS;
                 hopperPhase = phase < HOPPER_LOADER_FORWARD_MS || isAfterReverseForward(phase) ? "Forward" :
                         phase >= HOPPER_REVERSE_START_MS && phase < HOPPER_REVERSE_END_MS ? "Reverse" : "Stopped";
             }

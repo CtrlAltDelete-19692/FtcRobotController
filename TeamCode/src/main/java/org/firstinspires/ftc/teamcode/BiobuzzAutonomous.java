@@ -7,12 +7,17 @@ import com.qualcomm.robotcore.hardware.DcMotor;
 @Autonomous(name = "BiobuzzAutonomous")
 public class BiobuzzAutonomous extends CtrlAltDelOpMode {
     private static final long SHOOT_READY_TIMEOUT_MS = 4000;
+    private static final long INITIAL_TAG_WAIT_TIMEOUT_MS = 15000; // Shoot Second: wait for teammates to tip the hive.
     private static final long FEED_MS_PER_BALL = 1000;
     private static final long FORWARD_MS_PER_FOOT = FlowerCollectionRoutine.FORWARD_MS_PER_FOOT;
     private static final long STRAFE_MS_PER_FOOT = 310;
     private static final long FLOWER_PULLER_MOVE_MS = FlowerPuller.MOVE_TIME_MS;
-    private static final long FLOWER_COLLECTION_PAUSE_MS = 3000;
-    private static final long BALL_PURGE_MS = 1500;
+    private static final long FLOWER_COLLECTION_PAUSE_MS = 500;
+    private static final long BALL_PURGE_MS = 750;
+    private static final long POST_COLLECTION_TAG_CHECK_MS = 150;
+    private static final double POST_COLLECTION_TURRET_RIGHT_POWER = 0.20;
+    private static final long RETURN_TURRET_LEFT_MS = 100;
+    private static final double RETURN_TURRET_LEFT_POWER = 0.20;
 
     private Drive drive;
     private AutonomousDriveCommands autoDrive;
@@ -23,12 +28,15 @@ public class BiobuzzAutonomous extends CtrlAltDelOpMode {
     private BallPurge ballPurge;
     private Limelight3A limelight;
     private BiobuzzTeamSelection team;
-    private int ballCount = 8;
+    private int ballCount = 7;
     private boolean shootFirst = true;
     private boolean lastCountLeft;
     private boolean lastCountRight;
     private boolean shootingActive;
+    private boolean returnFlywheelRamping;
+    private boolean initialTagWaitTimedOut;
     private boolean collectionActive;
+    private long ballPurgeEndTimeMs;
     private double fixedFeedVelocity = Double.NaN;
     private enum WaitMode { ELAPSED, FEED_CYCLE }
     private enum ShotStart { WAITING, READY, TIMED_OUT }
@@ -113,7 +121,9 @@ public class BiobuzzAutonomous extends CtrlAltDelOpMode {
             telemetry.addLine("Autonomous route complete");
             telemetry.update();
         } finally {
+            returnFlywheelRamping = false;
             flowerRoutine.stop();
+            ballPurgeEndTimeMs = 0;
             ballPurge.setRunning(false);
             collectionActive = false;
             launcher.setLoaderRunning(false);
@@ -136,18 +146,36 @@ public class BiobuzzAutonomous extends CtrlAltDelOpMode {
             telemetry.update();
             return false;
         }
-        if (!shootBalls(ballCount)) return false;
+        if (!shootBalls(ballCount, !shootFirst)) {
+            if (initialTagWaitTimedOut && opModeIsActive() && !killMotors) {
+                telemetry.addLine("No upright hive tag; skipping shooting and collection.");
+                telemetry.update();
+                if (!backward(1) || !autoDrive.turnToHeading(90) || !backward(2)) return false;
+            }
+            return false; // The fallback ends auto instead of continuing to the flower.
+        }
         ballPurge.setRunning(true);
-        try {
-            return waitForElapsed(BALL_PURGE_MS, "Clearing remaining balls");
-        } finally {
+        ballPurgeEndTimeMs = System.currentTimeMillis() + BALL_PURGE_MS;
+        return opModeIsActive();
+    }
+
+    private void updateBallPurge() {
+        if (ballPurgeEndTimeMs != 0
+                && (killMotors || System.currentTimeMillis() >= ballPurgeEndTimeMs)) {
+            ballPurgeEndTimeMs = 0;
             ballPurge.setRunning(false);
         }
     }
 
     private boolean approachFlower() {
-        return shootFirst ? strafeRight(2.85) && forward(0.35)
-                : backward(1.2) && strafeRight(1.3);
+        if (!shootFirst) return backward(1.2) && strafeRight(1.7);
+        double rightMs = 4.5 * STRAFE_MS_PER_FOOT;
+        double forwardMs = 1.4 * FORWARD_MS_PER_FOOT;
+        double durationMs = rightMs + forwardMs;
+        // Scale the blend below the wheel cap so clipping cannot erase the small forward component.
+        autoDrive.driveForTime(Drive.AUTO_SPEED * rightMs / durationMs,
+                Drive.AUTO_SPEED * forwardMs / durationMs, 0, durationMs, 1);
+        return opModeIsActive() && !killMotors;
     }
 
     private boolean collectFromFlower() {
@@ -164,23 +192,96 @@ public class BiobuzzAutonomous extends CtrlAltDelOpMode {
 
     private boolean finishRoute() {
         if (shootFirst) {
-            return strafeRight(3.8) && turn(180) && backward(0.8);
+            if (!opModeIsActive() || killMotors) return false;
+
+            if (!strafeLeft(3)) return false;
+            boolean hiveStillVisible = checkHiveAfterCollection();
+            if (hiveStillVisible && ballCount > 0) {
+                returnFlywheelRamping = true;
+                collectionActive = false;
+                intake.setCollectionRunning(false);
+                if (!shootBalls(ballCount) && (!opModeIsActive() || killMotors)) return false;
+            }
+            return strafeRight(8.5) && autoDrive.turnToHeading(180) && backward(1);
         }
-        // Retrace the Shoot Second approach to shoot the collected pollen from the start.
-        if (!strafeLeft(1.3) || !forward(1.2)) return false;
+        // Move to the park-zone shooting position with the flywheel already ramping.
+        returnFlywheelRamping = ballCount > 0;
+        updateNonShootingAim();
+        // Yaw was reset at auto start while facing the wall; correct collection-induced drift.
+        if (!autoDrive.turnToHeading(0) || !strafeLeft(3.4) || !backward(0.3)) return false;
         collectionActive = false;
         intake.setCollectionRunning(false);
-        if (ballCount > 0 && !shootBalls(ballCount)) return false;
-        return strafeLeft(1.5) && backward(1.3) && turn(90);
+        if (ballCount > 0 && !nudgeTurretLeftBeforeShooting()) return false;
+        if (ballCount > 0 && !shootBalls(ballCount)
+                && (!opModeIsActive() || killMotors)) return false;
+        return autoDrive.turnToHeading(90);
+    }
+
+    private boolean nudgeTurretLeftBeforeShooting() {
+        long start = System.currentTimeMillis();
+        try {
+            launcher.setAutonomousTurretPower(RETURN_TURRET_LEFT_POWER);
+            while (opModeIsActive() && !killMotors
+                    && System.currentTimeMillis() - start < RETURN_TURRET_LEFT_MS) {
+                // Do not run passive aiming here; it would overwrite the manual turret command.
+                updateBallPurge();
+                idle();
+            }
+            return opModeIsActive() && !killMotors;
+        } finally {
+            launcher.stopTurret();
+        }
+    }
+
+    private boolean checkHiveAfterCollection() {
+        long start = System.currentTimeMillis();
+        boolean sawEligibleTag = false;
+        try {
+            launcher.setAutonomousTurretPower(-POST_COLLECTION_TURRET_RIGHT_POWER);
+            while (opModeIsActive() && !killMotors
+                    && System.currentTimeMillis() - start < POST_COLLECTION_TAG_CHECK_MS) {
+                updateBallPurge();
+                if (collectionActive) intake.setCollectionRunning(true);
+                sawEligibleTag |= launcher.hasEligibleAimingTag(
+                        limelight == null ? null : limelight.getLatestResult(), team.isBlue());
+                idle();
+            }
+            if (opModeIsActive() && !killMotors) {
+                sawEligibleTag |= launcher.hasEligibleAimingTag(
+                        limelight == null ? null : limelight.getLatestResult(), team.isBlue());
+            }
+            return sawEligibleTag;
+        } finally {
+            launcher.stopTurret();
+        }
     }
 
     private boolean shootBalls(int count) {
+        return shootBalls(count, false, true);
+    }
+
+    private boolean shootBalls(int count, boolean requireInitialTag) {
+        return shootBalls(count, requireInitialTag, false);
+    }
+
+    private boolean shootBalls(int count, boolean requireInitialTag, boolean requireTagAtFeedStart) {
+        initialTagWaitTimedOut = false;
+        returnFlywheelRamping = false; // Shooting takes over the already-running flywheel.
         fixedFeedVelocity = Double.NaN;
         shotStart = ShotStart.WAITING;
         launcher.startAutonomousAiming();
         shootingActive = true;
         try {
             if (!waitForShotReadyOrTimeout()) return false;
+            if (requireInitialTag && !waitForInitialShootingTag()) return false;
+            if (requireTagAtFeedStart) {
+                updateShooting(); // Recheck immediately before feeding; never use no-tag fallback for this batch.
+                if (!launcher.isAimingTargetVisible()) {
+                    telemetry.addLine("No eligible tag; skipping collected pollen shots.");
+                    telemetry.update();
+                    return false;
+                }
+            }
 
             fixedFeedVelocity = launcher.launcherVelocity;
             intake.setHopperAfterReverseForwardEnabled(true);
@@ -252,10 +353,6 @@ public class BiobuzzAutonomous extends CtrlAltDelOpMode {
         return opModeIsActive();
     }
 
-    private boolean turn(double degrees) {
-        return autoDrive.turnDegrees(degrees);
-    }
-
     private boolean waitForShotReadyOrTimeout() {
         long start = System.currentTimeMillis();
         while (opModeIsActive()
@@ -281,14 +378,38 @@ public class BiobuzzAutonomous extends CtrlAltDelOpMode {
         return opModeIsActive();
     }
 
+    private boolean waitForInitialShootingTag() {
+        long start = System.currentTimeMillis();
+        while (opModeIsActive() && !killMotors) {
+            updateShooting(); // Keep the flywheel ramping and apply the normal tag eligibility filters.
+            if (launcher.isAimingTargetVisible()) return true;
+            if (System.currentTimeMillis() - start >= INITIAL_TAG_WAIT_TIMEOUT_MS) {
+                initialTagWaitTimedOut = true;
+                return false;
+            }
+            telemetry.addData("Autonomous", "Waiting for upright hive tag (%.1f / %.1f s)",
+                    (System.currentTimeMillis() - start) / 1000.0, INITIAL_TAG_WAIT_TIMEOUT_MS / 1000.0);
+            launcher.addCompetitionTelemetry(telemetry);
+            telemetry.update();
+            idle();
+        }
+        return false;
+    }
+
     private void updateShooting() {
         launcher.updateAutonomousShooting(limelight == null ? null : limelight.getLatestResult(),
                 team.isBlue(), fixedFeedVelocity);
     }
 
     private void updateNonShootingAim() {
+        updateBallPurge(); // Serviced during timed moves, IMU turns, waits, and collection updates.
         if (!shootingActive) {
-            launcher.updateVisibleTagTracking(limelight == null ? null : limelight.getLatestResult(), team.isBlue());
+            if (returnFlywheelRamping) {
+                launcher.updateAutonomousFlywheelRamp(
+                        limelight == null ? null : limelight.getLatestResult(), team.isBlue());
+            } else {
+                launcher.updateVisibleTagTracking(limelight == null ? null : limelight.getLatestResult(), team.isBlue());
+            }
         }
     }
 
